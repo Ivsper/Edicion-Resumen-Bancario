@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Resumen bancario ordenado</title>
+<style>
+:root{--bg:#f6f8f6;--surface:#fff;--ink:#1b2a21;--muted:#5d6e64;--line:#d9e2dc;--accent:#2e9e44;--accent-ink:#fff;--neg:#b3261e;--pos:#1d7a34;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121a15;--surface:#1a251e;--ink:#e6efe9;--muted:#93a69a;--line:#2b3a31;--accent:#4cc064;--accent-ink:#0c1a11;--neg:#ff8a80;--pos:#7ee08f;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#121a15;--surface:#1a251e;--ink:#e6efe9;--muted:#93a69a;--line:#2b3a31;--accent:#4cc064;--accent-ink:#0c1a11;--neg:#ff8a80;--pos:#7ee08f;color-scheme:dark}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 "Segoe UI",system-ui,-apple-system,Roboto,Arial,sans-serif}
+main{max-width:860px;margin:0 auto;padding:28px 16px 48px}
+h1{font-size:2rem;margin:0 0 4px;color:var(--accent);letter-spacing:-.01em}
+p.sub{margin:0 0 20px;color:var(--muted)}
+#drop{border:2px dashed var(--line);background:var(--surface);border-radius:10px;padding:34px 16px;text-align:center;cursor:pointer;transition:border-color .15s}
+#drop.over,#drop:hover,#drop:focus-visible{border-color:var(--accent);outline:none}
+#drop strong{display:block;font-size:1.1rem}
+#drop span{color:var(--muted);font-size:.92rem}
+#msg{margin:14px 0 0;min-height:1.5em;color:var(--muted)}
+#msg.err{color:var(--neg)}
+#out{display:none;margin-top:18px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:12px}
+.bar .count{margin-right:auto;color:var(--muted)}
+button{font:inherit;border:1px solid var(--line);background:var(--surface);color:var(--ink);padding:8px 14px;border-radius:8px;cursor:pointer}
+button:hover{border-color:var(--accent)}
+button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+button.on{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
+.wrap{overflow-x:auto;background:var(--surface);border:1px solid var(--line);border-radius:10px}
+table{border-collapse:collapse;width:100%;min-width:520px}
+th{color:var(--accent);text-align:left;padding:10px 14px;border-bottom:2px solid var(--accent);white-space:nowrap}
+td{padding:9px 14px;border-bottom:1px solid var(--line);vertical-align:top}
+tr:last-child td{border-bottom:0}
+td.f{white-space:nowrap;color:var(--muted)}
+td.i,th.i{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.n{color:var(--neg)}.p{color:var(--pos)}
+</style>
+</head>
+<body>
+<main>
+<h1>Resumen bancario ordenado</h1>
+<p class="sub">Subí el PDF del detalle de movimientos y obtené fecha, concepto e importe, una fila por movimiento y ordenados por concepto.</p>
+
+<div id="drop" tabindex="0" role="button" aria-label="Elegir PDF">
+<strong>Arrastrá el PDF acá o hacé clic para elegirlo</strong>
+<span>El archivo se procesa en tu navegador y no se sube a ningún servidor.</span>
+<input id="file" type="file" accept="application/pdf" hidden>
+</div>
+<div id="msg" role="status"></div>
+
+<section id="out">
+<div class="bar">
+<span class="count" id="count"></span>
+<button id="b-az" class="on">Concepto A-Z</button>
+<button id="b-za">Concepto Z-A</button>
+<button id="b-or">Orden original</button>
+<button id="b-copy">Copiar</button>
+<button id="b-csv">Descargar CSV</button>
+</div>
+<div class="wrap"><table><thead><tr><th>Fecha</th><th>Concepto</th><th class="i">Importe</th></tr></thead><tbody id="rows"></tbody></table></div>
+</section>
+</main>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+let data=[],mode="az";
+pdfjsLib.GlobalWorkerOptions.workerSrc="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+
+const drop=$("drop"),file=$("file");
+drop.onclick=()=>file.click();
+drop.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();file.click()}};
+drop.ondragover=e=>{e.preventDefault();drop.classList.add("over")};
+drop.ondragleave=()=>drop.classList.remove("over");
+drop.ondrop=e=>{e.preventDefault();drop.classList.remove("over");if(e.dataTransfer.files[0])load(e.dataTransfer.files[0])};
+file.onchange=()=>{if(file.files[0])load(file.files[0])};
+
+const DATE=/^\d{1,2}[-\/](?:[a-zA-Z]{3,4}|\d{1,2})[-\/]\d{2,4}$/;
+const NUM=/^-?\$?\s?[\d.,]+$/;
+function toNum(s){s=s.replace(/[$\s]/g,"");
+  const lc=s.lastIndexOf(","),ld=s.lastIndexOf(".");
+  if(lc>ld)s=s.replace(/\./g,"").replace(",","."); else s=s.replace(/,/g,"");
+  return parseFloat(s)}
+
+async function load(f){
+  const m=$("msg");m.className="";m.textContent="Leyendo el PDF…";$("out").style.display="none";
+  try{
+    const pdf=await pdfjsLib.getDocument({data:await f.arrayBuffer()}).promise;
+    const rows=[];
+    for(let p=1;p<=pdf.numPages;p++){
+      const tc=await(await pdf.getPage(p)).getTextContent();
+      const items=tc.items.filter(i=>i.str.trim()).map(i=>({s:i.str.trim(),x:i.transform[4],y:i.transform[5]}));
+      const dates=items.filter(i=>DATE.test(i.s)).sort((a,b)=>b.y-a.y);
+      if(!dates.length)continue;
+      const minX=Math.min(...dates.map(d=>d.x));
+      const heads=dates.filter(d=>Math.abs(d.x-minX)<40);
+      const groups=heads.map(h=>({date:h.s,y:h.y,its:[]}));
+      for(const it of items){
+        if(heads.includes(it))continue;
+        let g=null;
+        for(const c of groups){if(c.y>=it.y-6)g=c;else break}
+        if(g)g.its.push(it);
+      }
+      for(const g of groups){
+        const nums=g.its.filter(i=>NUM.test(i.s)&&/\d/.test(i.s)&&/[.,]\d{2}$/.test(i.s)).sort((a,b)=>a.x-b.x);
+        const txt=g.its.filter(i=>!nums.includes(i)).sort((a,b)=>b.y-a.y||a.x-b.x);
+        const concept=txt.map(i=>i.s).join(" ").replace(/\s+/g," ").trim();
+        if(!concept||!nums.length)continue;
+        rows.push({fecha:g.date,concepto:concept,importe:toNum(nums[0].s)});
+      }
+    }
+    if(!rows.length)throw new Error("No encontré movimientos. Si el PDF es una imagen escaneada, probá con el PDF original del banco.");
+    data=rows;mode="az";render();
+    m.textContent="";$("out").style.display="block";
+  }catch(e){m.className="err";m.textContent=e.message||"No se pudo leer el archivo."}
+}
+
+function sorted(){
+  const d=data.map((r,i)=>({...r,i}));
+  const c=(a,b)=>a.concepto.localeCompare(b.concepto,"es",{sensitivity:"base",numeric:true})||a.i-b.i;
+  if(mode==="az")d.sort(c);else if(mode==="za")d.sort((a,b)=>c(b,a));
+  return d;
+}
+const fmt=n=>n.toLocaleString("es-AR",{minimumFractionDigits:2,maximumFractionDigits:2});
+const esc=s=>s.replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
+function render(){
+  const d=sorted();
+  $("rows").innerHTML=d.map(r=>`<tr><td class="f">${esc(r.fecha)}</td><td>${esc(r.concepto)}</td><td class="i ${r.importe<0?"n":"p"}">${fmt(r.importe)}</td></tr>`).join("");
+  $("count").textContent=d.length+" movimientos";
+  [["az","b-az"],["za","b-za"],["or","b-or"]].forEach(([k,id])=>$(id).classList.toggle("on",mode===k));
+}
+$("b-az").onclick=()=>{mode="az";render()};
+$("b-za").onclick=()=>{mode="za";render()};
+$("b-or").onclick=()=>{mode="or";render()};
+
+function csv(){return ["Fecha;Concepto;Importe"].concat(sorted().map(r=>`${r.fecha};"${r.concepto.replace(/"/g,'""')}";${String(r.importe).replace(".",",")}`)).join("\n")}
+$("b-copy").onclick=async()=>{
+  const t=sorted().map(r=>`${r.fecha}\t${r.concepto}\t${String(r.importe).replace(".",",")}`).join("\n");
+  try{await navigator.clipboard.writeText(t);$("b-copy").textContent="Copiado"}catch(e){$("b-copy").textContent="No se pudo copiar"}
+  setTimeout(()=>$("b-copy").textContent="Copiar",1600);
+};
+$("b-csv").onclick=()=>{
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(new Blob(["\ufeff"+csv()],{type:"text/csv;charset=utf-8"}));
+  a.download="movimientos.csv";document.body.appendChild(a);a.click();a.remove();
+};
+</script>
+</body>
+</html>
