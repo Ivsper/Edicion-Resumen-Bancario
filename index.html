@@ -58,7 +58,7 @@ td.i,th.i{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 <button id="b-copy">Copiar</button>
 <button id="b-csv">Descargar CSV</button>
 </div>
-<div class="wrap"><table><thead><tr><th>Fecha</th><th>Concepto</th><th class="i">Importe</th></tr></thead><tbody id="rows"></tbody></table></div>
+<div class="wrap"><table><thead id="head"></thead><tbody id="rows"></tbody></table></div>
 </section>
 </main>
 
@@ -76,40 +76,91 @@ drop.ondragleave=()=>drop.classList.remove("over");
 drop.ondrop=e=>{e.preventDefault();drop.classList.remove("over");if(e.dataTransfer.files[0])load(e.dataTransfer.files[0])};
 file.onchange=()=>{if(file.files[0])load(file.files[0])};
 
-const DATE=/^\d{1,2}[-\/](?:[a-zA-Z]{3,4}|\d{1,2})[-\/]\d{2,4}$/;
-const NUM=/^-?\$?\s?[\d.,]+$/;
-function toNum(s){s=s.replace(/[$\s]/g,"");
+const DATE=/^\d{1,2}[-\/](?:[a-zA-Z]{3,4}|\d{1,2})(?:[-\/]\d{2,4})?$/;
+const NUM=/^-?\$?\s?[\d.,]+-?$/;
+const norm=s=>s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[:\s]/g,"");
+function toNum(s){s=s.replace(/[$\s]/g,"");let neg=false;if(s.endsWith("-")){neg=true;s=s.slice(0,-1)}
   const lc=s.lastIndexOf(","),ld=s.lastIndexOf(".");
   if(lc>ld)s=s.replace(/\./g,"").replace(",","."); else s=s.replace(/,/g,"");
-  return parseFloat(s)}
+  const v=parseFloat(s);return neg?-v:v}
+function mergeLines(items){
+  const sorted=items.slice().sort((a,b)=>b.y-a.y||a.x-b.x),out=[];
+  for(const i of sorted){
+    const l=out[out.length-1];
+    if(l&&Math.abs(l.y-i.y)<2&&i.x-(l.x+l.w)<2.5&&i.x>=l.x)out[out.length-1]={s:l.s+i.s,x:l.x,y:l.y,w:i.x+i.w-l.x};
+    else out.push({...i});
+  }
+  return out;
+}
+function parsePages(pages){
+  const all=[];let cols=null,open=false;
+  for(const items of pages){
+    const merged=mergeLines(items);
+    const hcs=merged.filter(i=>/^(conceptos?|descripcion|detalle)$/.test(norm(i.s))).sort((a,b)=>b.y-a.y);
+    const segs=[];
+    for(const hc of hcs){
+      const line=merged.filter(i=>Math.abs(i.y-hc.y)<4);
+      const find=re=>line.find(i=>re.test(norm(i.s)));
+      const num=[];
+      [["debito",/^debitos?$/],["credito",/^creditos?$/],["importe",/^importe$/],["saldo",/^saldo$/]].forEach(([k,re])=>{const h=find(re);if(h)num.push({k,r:h.x+h.w})});
+      const fh=find(/^fecha$/),oh=find(/^origen$/);
+      if(num.some(n=>n.k!=="saldo")&&fh){cols={num,left:oh?hc.x-6:fh.x+fh.w+4};segs.push({cols,top:hc.y})}
+    }
+    if(!hcs.length&&open&&cols)segs.push({cols,top:Infinity});
+    for(const sg of segs){
+      const c=sg.cols,wasOpen=open;
+      const saldoEnds=merged.filter(i=>norm(i.s).startsWith("saldoal")&&i.y<sg.top).map(i=>i.y);
+      const trEnds=merged.filter(i=>/^transporte/.test(norm(i.s))&&i.y<sg.top-25).map(i=>i.y);
+      const trTop=merged.filter(i=>/^transporte/.test(norm(i.s))&&i.y<sg.top&&i.y>=sg.top-25).map(i=>i.y);
+      const endY=Math.max(-Infinity,...saldoEnds,...trEnds);
+      open=!saldoEnds.length;
+      const inSeg=items.filter(i=>i.y<sg.top-2&&i.y>endY);
+      const dates=inSeg.filter(i=>DATE.test(i.s)).sort((a,b)=>b.y-a.y);
+      if(!dates.length)continue;
+      const minX=Math.min(...dates.map(d=>d.x));
+      const heads=dates.filter(d=>Math.abs(d.x-minX)<40);
+      const groups=heads.map(h=>({date:h.s,y:h.y,its:[],cols:c}));
+      const prev=wasOpen&&all.length?all[all.length-1]:null;
+      for(const it of inSeg){
+        if(heads.includes(it))continue;
+        let g=null;
+        for(const k of groups){if(k.y>=it.y-3)g=k;else break}
+        if(g)g.its.push(it);
+        else if(prev&&!trTop.some(t=>Math.abs(t-it.y)<2))prev.its.push(it);
+      }
+      all.push(...groups);
+    }
+  }
+  const rows=[];
+  for(const g of all){
+    const c=g.cols,vals={},txt=[];
+    for(const i of g.its){
+      if(NUM.test(i.s)&&/\d/.test(i.s)&&/[.,]\d{2}-?$/.test(i.s)){
+        const re=i.x+i.w;
+        const best=c.num.reduce((a,b)=>Math.abs(b.r-re)<Math.abs(a.r-re)?b:a);
+        vals[best.k]=toNum(i.s);
+      }else if(i.x>=c.left)txt.push(i);
+    }
+    txt.sort((a,b)=>b.y-a.y||a.x-b.x);
+    const concepto=txt.map(i=>i.s).join(" ").replace(/\s+/g," ").trim();
+    const ab=v=>v===undefined?null:Math.abs(v);
+    const debito=ab(vals.debito),credito=ab(vals.credito),importe=vals.importe===undefined?null:vals.importe;
+    if(!concepto||(debito===null&&credito===null&&importe===null))continue;
+    rows.push({fecha:g.date,concepto,debito,credito,importe});
+  }
+  return rows;
+}
 
 async function load(f){
   const m=$("msg");m.className="";m.textContent="Leyendo el PDF…";$("out").style.display="none";
   try{
     const pdf=await pdfjsLib.getDocument({data:await f.arrayBuffer()}).promise;
-    const rows=[];
-    for(let p=1;p<=pdf.numPages;p++){
-      const tc=await(await pdf.getPage(p)).getTextContent();
-      const items=tc.items.filter(i=>i.str.trim()).map(i=>({s:i.str.trim(),x:i.transform[4],y:i.transform[5]}));
-      const dates=items.filter(i=>DATE.test(i.s)).sort((a,b)=>b.y-a.y);
-      if(!dates.length)continue;
-      const minX=Math.min(...dates.map(d=>d.x));
-      const heads=dates.filter(d=>Math.abs(d.x-minX)<40);
-      const groups=heads.map(h=>({date:h.s,y:h.y,its:[]}));
-      for(const it of items){
-        if(heads.includes(it))continue;
-        let g=null;
-        for(const c of groups){if(c.y>=it.y-6)g=c;else break}
-        if(g)g.its.push(it);
-      }
-      for(const g of groups){
-        const nums=g.its.filter(i=>NUM.test(i.s)&&/\d/.test(i.s)&&/[.,]\d{2}$/.test(i.s)).sort((a,b)=>a.x-b.x);
-        const txt=g.its.filter(i=>!nums.includes(i)).sort((a,b)=>b.y-a.y||a.x-b.x);
-        const concept=txt.map(i=>i.s).join(" ").replace(/\s+/g," ").trim();
-        if(!concept||!nums.length)continue;
-        rows.push({fecha:g.date,concepto:concept,importe:toNum(nums[0].s)});
-      }
+    const pages=[];
+    for(let n=1;n<=pdf.numPages;n++){
+      const tc=await(await pdf.getPage(n)).getTextContent();
+      pages.push(tc.items.filter(i=>i.str.trim()).map(i=>({s:i.str.trim(),x:i.transform[4],y:i.transform[5],w:i.width||0})));
     }
+    const rows=parsePages(pages);
     if(!rows.length)throw new Error("No encontré movimientos. Si el PDF es una imagen escaneada, probá con el PDF original del banco.");
     data=rows;mode="az";render();
     m.textContent="";$("out").style.display="block";
@@ -124,25 +175,37 @@ function sorted(){
 }
 const fmt=n=>n.toLocaleString("es-AR",{minimumFractionDigits:2,maximumFractionDigits:2});
 const esc=s=>s.replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
+const has=v=>v!==null&&v!==undefined;
+function shape(){return{dc:data.some(r=>has(r.debito)||has(r.credito)),imp:data.some(r=>has(r.importe))}}
 function render(){
-  const d=sorted();
-  $("rows").innerHTML=d.map(r=>`<tr><td class="f">${esc(r.fecha)}</td><td>${esc(r.concepto)}</td><td class="i ${r.importe<0?"n":"p"}">${fmt(r.importe)}</td></tr>`).join("");
-  $("count").textContent=d.length+" movimientos";
+  const d=sorted(),s=shape();
+  $("head").innerHTML="<tr><th>Fecha</th><th>Concepto</th>"+(s.dc?'<th class="i">Débito</th><th class="i">Crédito</th>':"")+(s.imp?'<th class="i">Importe</th>':"")+"</tr>";
+  $("rows").innerHTML=d.map(r=>"<tr><td class=\"f\">"+esc(r.fecha)+"</td><td>"+esc(r.concepto)+"</td>"
+    +(s.dc?"<td class=\"i n\">"+(has(r.debito)?fmt(r.debito):"")+"</td><td class=\"i p\">"+(has(r.credito)?fmt(r.credito):"")+"</td>":"")
+    +(s.imp?"<td class=\"i "+(r.importe<0?"n":"p")+"\">"+(has(r.importe)?fmt(r.importe):"")+"</td>":"")+"</tr>").join("");
+  let t=d.length+" movimientos";
+  if(s.dc){const sd=d.reduce((a,r)=>a+(r.debito||0),0),sc=d.reduce((a,r)=>a+(r.credito||0),0);t+=" · Débitos "+fmt(sd)+" · Créditos "+fmt(sc)}
+  $("count").textContent=t;
   [["az","b-az"],["za","b-za"],["or","b-or"]].forEach(([k,id])=>$(id).classList.toggle("on",mode===k));
 }
 $("b-az").onclick=()=>{mode="az";render()};
 $("b-za").onclick=()=>{mode="za";render()};
 $("b-or").onclick=()=>{mode="or";render()};
 
-function csv(){return ["Fecha;Concepto;Importe"].concat(sorted().map(r=>`${r.fecha};"${r.concepto.replace(/"/g,'""')}";${String(r.importe).replace(".",",")}`)).join("\n")}
+const nf=v=>has(v)?String(v).replace(".",","):"";
+function table(sep,quote){
+  const s=shape(),head=["Fecha","Concepto"].concat(s.dc?["Débito","Crédito"]:[],s.imp?["Importe"]:[]);
+  const rows=sorted().map(r=>{const c=quote?'"'+r.concepto.replace(/"/g,'""')+'"':r.concepto;
+    return [r.fecha,c].concat(s.dc?[nf(r.debito),nf(r.credito)]:[],s.imp?[nf(r.importe)]:[]).join(sep)});
+  return [head.join(sep)].concat(rows).join("\n");
+}
 $("b-copy").onclick=async()=>{
-  const t=sorted().map(r=>`${r.fecha}\t${r.concepto}\t${String(r.importe).replace(".",",")}`).join("\n");
-  try{await navigator.clipboard.writeText(t);$("b-copy").textContent="Copiado"}catch(e){$("b-copy").textContent="No se pudo copiar"}
+  try{await navigator.clipboard.writeText(table("\t",false));$("b-copy").textContent="Copiado"}catch(e){$("b-copy").textContent="No se pudo copiar"}
   setTimeout(()=>$("b-copy").textContent="Copiar",1600);
 };
 $("b-csv").onclick=()=>{
   const a=document.createElement("a");
-  a.href=URL.createObjectURL(new Blob(["\ufeff"+csv()],{type:"text/csv;charset=utf-8"}));
+  a.href=URL.createObjectURL(new Blob(["\ufeff"+table(";",true)],{type:"text/csv;charset=utf-8"}));
   a.download="movimientos.csv";document.body.appendChild(a);a.click();a.remove();
 };
 </script>
