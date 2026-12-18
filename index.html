@@ -92,26 +92,34 @@ function mergeLines(items){
   }
   return out;
 }
+function lineTexts(items){
+  const s=items.slice().sort((a,b)=>b.y-a.y||a.x-b.x),out=[];
+  for(const i of s){const l=out[out.length-1];
+    if(l&&Math.abs(l.y-i.y)<2)l.its.push(i);else out.push({y:i.y,its:[i]});}
+  return out.map(l=>{const its=l.its.sort((a,b)=>a.x-b.x);
+    const parts=its.filter((it,k)=>!(k===0&&DATE.test(it.s))).map(i=>i.s);
+    return {y:l.y,t:norm(parts.join(" "))};});
+}
 function parsePages(pages){
   const all=[];let cols=null,open=false;
   for(const items of pages){
-    const merged=mergeLines(items);
-    const hcs=merged.filter(i=>/^(conceptos?|descripcion|detalle)$/.test(norm(i.s))).sort((a,b)=>b.y-a.y);
+    const merged=mergeLines(items),lines=lineTexts(items);
+    const hcs=merged.filter(i=>/^(conceptos?|descripcion|detalle|movimientos?)$/.test(norm(i.s))).sort((a,b)=>b.y-a.y);
     const segs=[];
     for(const hc of hcs){
       const line=merged.filter(i=>Math.abs(i.y-hc.y)<4);
       const find=re=>line.find(i=>re.test(norm(i.s)));
       const num=[];
-      [["debito",/^debitos?$/],["credito",/^creditos?$/],["importe",/^importe$/],["saldo",/^saldo$/]].forEach(([k,re])=>{const h=find(re);if(h)num.push({k,r:h.x+h.w})});
+      [["debito",/^debitos?$/],["credito",/^creditos?$/],["importe",/^importe$/],["saldo",/^saldo/]].forEach(([k,re])=>{const h=find(re);if(h)num.push({k,r:h.x+h.w,l:h.x})});
       const fh=find(/^fecha$/),oh=find(/^origen$/);
-      if(num.some(n=>n.k!=="saldo")&&fh){cols={num,left:oh?hc.x-6:fh.x+fh.w+4};segs.push({cols,top:hc.y})}
+      if(num.some(n=>n.k!=="saldo")&&fh&&fh.x<hc.x){const extra=line.some(i=>i!==fh&&i.x>fh.x+fh.w-1&&i.x<hc.x-1);cols={num,left:extra?hc.x-6:fh.x+fh.w+4,right:Math.min(...num.map(n=>n.l))-2};segs.push({cols,top:hc.y})}
     }
     if(!hcs.length&&open&&cols)segs.push({cols,top:Infinity});
     for(const sg of segs){
       const c=sg.cols,wasOpen=open;
-      const saldoEnds=merged.filter(i=>norm(i.s).startsWith("saldoal")&&i.y<sg.top).map(i=>i.y);
-      const trEnds=merged.filter(i=>/^transporte/.test(norm(i.s))&&i.y<sg.top-25).map(i=>i.y);
-      const trTop=merged.filter(i=>/^transporte/.test(norm(i.s))&&i.y<sg.top&&i.y>=sg.top-25).map(i=>i.y);
+      const saldoEnds=lines.filter(l=>/^saldo(al|actual|final|total)/.test(l.t)&&l.y<sg.top).map(l=>l.y);
+      const trEnds=lines.filter(l=>/^transporte/.test(l.t)&&l.y<sg.top-25).map(l=>l.y);
+      const trTop=lines.filter(l=>/^transporte/.test(l.t)&&l.y<sg.top&&l.y>=sg.top-25).map(l=>l.y);
       const endY=Math.max(-Infinity,...saldoEnds,...trEnds);
       open=!saldoEnds.length;
       const inSeg=items.filter(i=>i.y<sg.top-2&&i.y>endY);
@@ -120,12 +128,15 @@ function parsePages(pages){
       const minX=Math.min(...dates.map(d=>d.x));
       const heads=dates.filter(d=>Math.abs(d.x-minX)<40);
       const groups=heads.map(h=>({date:h.s,y:h.y,its:[],cols:c}));
+      let pitch=Infinity;
+      for(let q=1;q<heads.length;q++){const gp=heads[q-1].y-heads[q].y;if(gp>1&&gp<pitch)pitch=gp}
+      const maxGap=2.2*(pitch===Infinity?10:pitch);
       const prev=wasOpen&&all.length?all[all.length-1]:null;
       for(const it of inSeg){
         if(heads.includes(it))continue;
         let g=null;
         for(const k of groups){if(k.y>=it.y-3)g=k;else break}
-        if(g)g.its.push(it);
+        if(g){if(g.y-it.y<=maxGap)g.its.push(it)}
         else if(prev&&!trTop.some(t=>Math.abs(t-it.y)<2))prev.its.push(it);
       }
       all.push(...groups);
@@ -139,7 +150,7 @@ function parsePages(pages){
         const re=i.x+i.w;
         const best=c.num.reduce((a,b)=>Math.abs(b.r-re)<Math.abs(a.r-re)?b:a);
         vals[best.k]=toNum(i.s);
-      }else if(i.x>=c.left)txt.push(i);
+      }else if(i.x>=c.left&&i.x<c.right)txt.push(i);
     }
     txt.sort((a,b)=>b.y-a.y||a.x-b.x);
     const concepto=txt.map(i=>i.s).join(" ").replace(/\s+/g," ").trim();
